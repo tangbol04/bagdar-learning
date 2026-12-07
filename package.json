@@ -1,0 +1,1 @@
+{"name":"bagdar-learning","private":true,"type":"module","scripts":{"dev":"node local.js","test":"node test.js","build":"node build.mjs","deploy":"node deploy.mjs"},"engines":{"node":">=22.13"}}

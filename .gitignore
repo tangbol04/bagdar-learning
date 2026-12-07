@@ -1,0 +1,8 @@
+node_modules/
+.wrangler/
+wrangler.json
+worker.mjs
+*.sqlite*
+.env*
+.dev.vars*
+.DS_Store
