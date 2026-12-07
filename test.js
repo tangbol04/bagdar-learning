@@ -4,7 +4,7 @@ import {database} from './local.js';
 import {client} from './worker/ui.js';
 import {course,lessons} from './worker/course.js';
 new Function(client);
-const db=database(), env={DB:db};
+const db=database(), env={DB:db,BAGDAR_ALLOW_DEMO:'true'};
 const site='https://test.example', owner='demo-owner';
 async function req(path,{method='GET',data,cookie,identity=owner,header={}}={}){
  const r=new Request(site+path,{method,headers:{...(identity?{'oai-authenticated-user-id':identity}:{}),...(cookie?{Cookie:cookie}:{}),...header},...(data!==undefined?{body:JSON.stringify(data)}:{})});

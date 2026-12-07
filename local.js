@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import app from './worker/index.js';
 export function database(path=':memory:'){
  const db=new DatabaseSync(path);
- for(const f of ['0000_bagdar.sql','0001_cpp.sql','0002_point_visits.sql'])db.exec(readFileSync(new URL('./drizzle/'+f,import.meta.url),'utf8'));
+ for(const f of ['0000_bagdar.sql','0001_cpp.sql','0002_point_visits.sql','0003_accounts.sql','0004_exam_sessions.sql','0005_teacher_questions.sql'])db.exec(readFileSync(new URL('./drizzle/'+f,import.meta.url),'utf8'));
  return {async batch(stmts){db.exec('BEGIN');try{const out=[];for(const stmt of stmts)out.push(stmt.localRun());db.exec('COMMIT');return out}catch(e){db.exec('ROLLBACK');throw e}},prepare(sql){return {bind(...args){const st=db.prepare(sql);return {first:async()=>st.get(...args)||null,all:async()=>({results:st.all(...args)}),run:async()=>st.run(...args),localRun:()=>st.run(...args)};}};}};
 }
 if(process.argv[1]&&import.meta.url===new URL(process.argv[1],'file:').href){

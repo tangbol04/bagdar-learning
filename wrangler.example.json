@@ -1,0 +1,23 @@
+{
+  "name": "bagdar-learning-your-instance",
+  "main": "worker.mjs",
+  "compatibility_date": "2025-07-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": {
+    "APP_ORIGIN": "https://bagdar-learning-your-instance.example.com",
+    "SUPABASE_URL": "https://your-project.supabase.co",
+    "SUPABASE_PUBLISHABLE_KEY": "replace-with-your-publishable-key",
+    "ENABLE_GOOGLE": "false",
+    "ENABLE_APPLE": "false",
+    "BAGDAR_ALLOW_DEMO": "false",
+    "BAGDAR_PAUSE_EMAIL_REGISTRATION": "true",
+    "BAGDAR_PAUSE_PASSWORD_RECOVERY": "true"
+  },
+  "d1_databases": [{
+    "binding": "DB",
+    "database_name": "bagdar-learning-your-instance",
+    "database_id": "replace-with-your-d1-database-id",
+    "migrations_dir": "drizzle"
+  }]
+}

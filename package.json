@@ -1,1 +1,14 @@
-{"name":"bagdar-learning","private":true,"type":"module","scripts":{"dev":"node local.js","test":"node test.js","build":"node build.mjs","deploy":"node deploy.mjs"},"engines":{"node":">=22.13"}}
+{
+  "name": "bagdar-learning",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node local.js",
+    "test": "node test.js && node --test integration.test.mjs worker/managed-auth.test.mjs worker/curriculum.test.js",
+    "build": "node build.mjs"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "version": "2.0.0"
+}
