@@ -8,11 +8,16 @@ pre{background:#f0f6ff;border:1px solid var(--edge);border-radius:.6rem;padding:
 @media(max-width:700px){.points-grid{grid-template-columns:1fr}}
 @media(max-width:390px){.point-actions{grid-template-columns:repeat(3,minmax(0,1fr))}.point-actions a{font-size:.83rem;white-space:normal;overflow-wrap:anywhere;padding:.45rem .2rem;text-align:center}}
 @media(max-width:700px){.columns,.login{grid-template-columns:1fr}.login .hero{min-height:0}.login{margin-top:1rem}.wrap{width:calc(100% - 1.5rem)}.stats .panel{padding:.6rem}.stats .muted{font-size:.86rem}}
+.tab-accounts{display:flex;align-items:center;gap:.4rem;flex-wrap:wrap;margin-top:.75rem}.tab-accounts .btn{font-size:.85rem;padding:.35rem .65rem}
 .mail-notice{margin:1rem 0;padding:.9rem 1rem;border:1px solid #8ec7aa;border-radius:.75rem;background:#edf9f2;color:#194b32;overflow-wrap:anywhere}.mail-notice p{margin:.35rem 0 0}
 @media(prefers-reduced-motion:no-preference){button{transition:background-color .15s ease}}
 `;
 export const client = String.raw`
 const app=document.getElementById('app');
+const requestedTab=new URLSearchParams(location.search).get('account');
+const accountTab=requestedTab==='2'||requestedTab==='3'?requestedTab:'1';
+const tabURL=(path,tab=accountTab)=>tab==='1'?path:path+(path.includes('?')?'&':'?')+'account='+tab;
+const accountNav=()=>'<nav class="tab-accounts" aria-label="Бөлек кіру қойындылары">'+['1','2','3'].map(t=>t===accountTab?'<span class="tag" aria-current="page">Аккаунт '+t+'</span>':'<a class="btn secondary" target="_blank" rel="noopener" href="'+tabURL('/',t)+'">Аккаунт '+t+' ↗</a>').join(' ')+'</nav>';
 let teacherQuestions=[];
 let s=null, view='home', lesson=null, quiz=null, result=null, msg='', err='', signupMail='', cpp=null, cppReport=null, cppDraft=null, cppExplanation='', providers={}, authView='login', accounts=[], accountsMore=false, accountsOffset=0;
 const esc=x=>String(x??'').replace(/[&<>"']/g,k=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[k]));
@@ -27,28 +32,74 @@ const pick=(name,list,selected)=>'<select name="'+name+'" required><option value
 const title=(k,t,p='')=>'<section class="hero"><p class="kicker">'+k+'</p><h1>'+t+'</h1>'+(p?'<p class="muted">'+p+'</p>':'')+'</section>';
 const shell=x=>'<a class="skip" href="#main">Мазмұнға өту</a><header><div class="wrap head"><div class="brand"><span class="mark" aria-hidden="true">◇</span>Бағдар</div><div class="row">'+(s?tag(labels[s.role]+(s.guest?' · Демо':''))+'<span class="muted">'+esc(s.name)+'</span>'+route('logout','Шығу'):tag('Ақпараттық жүйелер'))+'</div></div></header><main class="wrap" id="main" tabindex="-1">'+x+'</main>';
 async function api(path,data){
- const r=await fetch('/api/'+path,{...(data!==undefined?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{}),cache:'no-store'});
+ const r=await fetch(tabURL('/api/'+path),{...(data!==undefined?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{}),cache:'no-store'});
  const j=await r.json();if(!r.ok){const e=new Error(j.error||'Қате');e.status=r.status;throw e}return j;
 }
 const get=async()=>{s=await api('state')};
+let clockOffset=0, examInterval=null;
+async function openExam(id){
+ const next=await api('quiz/'+id);
+ clockOffset=Number.isFinite(next.serverTime)?next.serverTime-Date.now():0;
+ return next;
+}
+const examDraftPrefix='bagdar-exam-draft:'+accountTab+':';
+const examDraftKey=()=>examDraftPrefix+lesson;
+function readExamDraft(){
+ if(!quiz?.expiresAt)return [];
+ try{
+  const saved=JSON.parse(sessionStorage.getItem(examDraftKey())||'null');
+  return saved?.attemptId===quiz.attemptId&&Array.isArray(saved.answers)?saved.answers:[];
+ }catch{return [];}
+}
+function clearExamDraft(all=false){
+ try{
+  if(!all){sessionStorage.removeItem(examDraftKey());return;}
+  for(let i=sessionStorage.length-1;i>=0;i--){
+   const k=sessionStorage.key(i);if(k?.startsWith(examDraftPrefix))sessionStorage.removeItem(k);
+  }
+ }catch{}
+}
+const remainingExamMs=()=>quiz?.expiresAt-Date.now()-clockOffset;
+function updateExamClock(){
+ if(view!=='exam'||!quiz?.expiresAt)return;
+ const timer=app.querySelector('[data-exam-clock]');
+ if(!timer)return;
+ const seconds=Math.max(0,Math.ceil(remainingExamMs()/1000));
+ timer.textContent=String(Math.floor(seconds/60)).padStart(2,'0')+':'+String(seconds%60).padStart(2,'0');
+ if(seconds===0){
+  clearInterval(examInterval);examInterval=null;
+  const submit=app.querySelector('[data-exam-submit]');
+  if(submit)submit.disabled=true;
+  const status=app.querySelector('[data-exam-status]');
+  if(status)status.textContent='Уақыт аяқталды. Жауап жіберілмеді.';
+ }
+}
+app.addEventListener('change',e=>{
+ const f=e.target.closest('[data-form="exam"]');
+ if(!f||!quiz?.expiresAt||remainingExamMs()<=0)return;
+ try{
+  const answers=new FormData(f);
+  sessionStorage.setItem(examDraftKey(),JSON.stringify({attemptId:quiz.attemptId,answers:quiz.quiz.map((_,i)=>answers.get('q'+i))}));
+ }catch{}
+});
 async function restoreEntry(){
  if(!s||s.role!=='student'||(!s.teacher&&!s.real))return;
  const query=new URLSearchParams(location.search), id=query.get('exam')||query.get('lesson');
  if(!id||!Object.hasOwn(s.catalog,id))return;
  lesson=id;view='lesson';
  if(query.has('exam')){
-  try{quiz=await api('quiz/'+id);view='exam';}
+  try{quiz=await openExam(id);view='exam';}
   catch(e){err='Емтихан ашылмады. '+e.message;}
  }
 }
 function updateEntry(action,id){
- const next=action==='lesson'||action==='exam'?'/?'+action+'='+encodeURIComponent(id):'/';
+ const next=tabURL(action==='lesson'||action==='exam'?'/?'+action+'='+encodeURIComponent(id):'/');
  try{if(location.pathname+location.search!==next)history.replaceState(null,'',next)}catch{}
 }
 function login(){
  const email='<label>Электрондық пошта<input name="email" type="email" maxlength="254" required autocomplete="email" autocapitalize="none"></label>';
  const pass=(fresh=false)=>'<label>Құпиясөз<input name="password" type="password" '+(fresh?'minlength="10" ':'')+'maxlength="128" required autocomplete="'+(fresh?'new-password':'current-password')+'"></label>';
- const methods=(providers.google?'<a class="btn secondary" href="/auth/google">Google арқылы жалғастыру</a>':'')+(providers.apple?'<a class="btn secondary" href="/auth/apple">Apple арқылы кіру</a>':'');
+ const methods=(providers.google?'<a class="btn secondary" href="'+tabURL('/auth/google')+'">Google арқылы жалғастыру</a>':'')+(providers.apple?'<a class="btn secondary" href="'+tabURL('/auth/apple')+'">Apple арқылы кіру</a>':'');
  const mode=authView;
  let form='';
  if(mode==='demo'&&providers.demo){
@@ -86,7 +137,7 @@ function pointCard(p){
  const opened=new Set((s.pointVisits||[]).filter(x=>x.point===p.id).map(x=>x.kind));
  const keys=Object.keys(resourceNames);
  return '<article class="panel" id="point-'+esc(p.id)+'"><div class="row between"><p class="kicker">Оқу тармағы</p>'+tag(opened.size+' / 3 ашылды')+'</div><h3>'+esc(p.title)+'</h3><p>'+esc(p.summary)+'</p><p><strong>Мысал:</strong> '+esc(p.example)+'</p><p class="notice"><strong>Өзіңіз байқап көріңіз:</strong> '+esc(p.prompt)+'</p>'+
- '<div class="point-actions">'+keys.map(k=>'<a class="btn secondary'+(opened.has(k)?' opened':'')+'" href="/resource/'+esc(p.id)+'/'+k+'" aria-label="'+esc(resourceNames[k]+': '+p.resources[k].title+(opened.has(k)?' · ашылды':''))+'">'+resourceNames[k]+'</a>').join('')+'</div>'+
+ '<div class="point-actions">'+keys.map(k=>'<a class="btn secondary'+(opened.has(k)?' opened':'')+'" href="'+tabURL('/resource/'+esc(p.id)+'/'+k)+'" aria-label="'+esc(resourceNames[k]+': '+p.resources[k].title+(opened.has(k)?' · ашылды':''))+'">'+resourceNames[k]+'</a>').join('')+'</div>'+
  '<details><summary>Дереккөздер мен тікелей сілтемелер</summary><ul class="point-detail-list">'+keys.map(k=>'<li><strong>'+resourceNames[k]+':</strong> <a href="'+esc(p.resources[k].url)+'">'+esc(p.resources[k].title)+'</a></li>').join('')+'</ul></details></article>';
 }
 function lessonPoints(l){
@@ -95,16 +146,17 @@ function lessonPoints(l){
 }
 function library(){
  const l=s.catalog[lesson],v=s.visits.some(x=>x.lesson===lesson);
- if(l.final||lesson==='final')return '<div class="nav">'+route('home','Оқу картасы')+'</div>'+title('Қорытынды емтихан',esc(l.title),esc(l.intro))+'<section class="panel"><p>Сұрақтар бірнеше тақырыпты қамтиды. Өту шегі: 70 балл.</p>'+'<a class="btn" href="/?exam='+esc(lesson)+'">Емтиханды бастау</a></section>';
+ if(l.final||lesson==='final')return '<div class="nav">'+route('home','Оқу картасы')+'</div>'+title('Қорытынды емтихан',esc(l.title),esc(l.intro))+'<section class="panel"><p>Сұрақтар бірнеше тақырыпты қамтиды. Өту шегі: 70 балл.</p>'+'<a class="btn" href="'+tabURL('/?exam='+encodeURIComponent(lesson))+'">Емтиханды бастау</a></section>';
  return '<div class="nav">'+route('home','Оқу картасы')+'</div>'+title('Сабақ',esc(l.title),'Алдымен қысқаша мәтінді оқыңыз. Содан кейін ресурс пен тәжірибелік тапсырманы қараңыз.')+
- '<div class="columns"><section class="panel"><h2>Негізгі ой</h2><p>'+esc(l.intro)+'</p><h3>Мысал</h3><p>'+esc(l.example)+'</p><h3>Өзіңіз жасап көріңіз</h3><p>'+esc(l.practice)+'</p></section><section class="panel"><h2>Материал және емтихан</h2><p class="muted">Материал осы бетте ашылады. Сабаққа браузердің артқа батырмасымен ораласыз.</p><a class="btn secondary" href="/go/'+lesson+'">'+esc(l.source)+'</a> '+tag(v?'Ресурс ашылған':'Ресурс әлі ашылмаған')+
+ '<div class="columns"><section class="panel"><h2>Негізгі ой</h2><p>'+esc(l.intro)+'</p><h3>Мысал</h3><p>'+esc(l.example)+'</p><h3>Өзіңіз жасап көріңіз</h3><p>'+esc(l.practice)+'</p></section><section class="panel"><h2>Материал және емтихан</h2><p class="muted">Материал осы бетте ашылады. Сабаққа браузердің артқа батырмасымен ораласыз.</p><a class="btn secondary" href="'+tabURL('/go/'+encodeURIComponent(lesson))+'">'+esc(l.source)+'</a> '+tag(v?'Ресурс ашылған':'Ресурс әлі ашылмаған')+
  '<details><summary>Материал ашылмаса: тікелей сілтеме</summary><label class="muted">Мекенжайды көшіріп, браузерден ашыңыз<input class="resource-url" readonly aria-label="Материалдың тікелей мекенжайы" value="'+esc(l.url)+'"></label><div class="actions"><button type="button" class="secondary" data-do="copy-resource">Сілтемені көшіру</button><a class="btn secondary" href="'+esc(l.url)+'">Тікелей ашу</a></div><p role="status" class="muted copy-status"></p></details>'+
- '<p class="section">Емтихан 100 балмен бағаланады. Өту шегі: 70 балл.</p><a class="btn" href="/?exam='+esc(lesson)+'">Емтиханды бастау</a>'+(err?'<p role="alert" class="err">'+esc(err)+'</p>':'')+'</section></div>'+lessonPoints(l);
+ '<p class="section">Емтихан 100 балмен бағаланады. Өту шегі: 70 балл.</p><a class="btn" href="'+tabURL('/?exam='+encodeURIComponent(lesson))+'">Емтиханды бастау</a>'+(err?'<p role="alert" class="err">'+esc(err)+'</p>':'')+'</section></div>'+lessonPoints(l);
 }
 function exam(){
- const due=quiz.expiresAt?'<p class="notice">Тапсыру мерзімі: '+esc(fmt(quiz.expiresAt))+'</p>':'';
+ const draft=readExamDraft();
+ const due=quiz.expiresAt?'<div class="notice"><p>Қалған уақыт: <strong role="timer" data-exam-clock>—</strong> · Тапсыру мерзімі: '+esc(fmt(quiz.expiresAt))+'</p><p class="muted">Жауаптар осы қойындыда сақталады. Уақыт біткенше өзіңіз жіберіңіз.</p><p role="status" data-exam-status></p></div>':'';
  return '<div class="nav">'+route('lesson:'+lesson,'Сабаққа қайту')+'</div>'+title('Емтихан',esc(quiz.title),'Әр сұраққа бір жауап таңдаңыз. Барлығына жауап берген соң нәтижені бірден көресіз.')+
- due+'<p class="muted">'+quiz.quiz.length+' сұрақ · 100 балл</p><form data-form="exam">'+quiz.quiz.map((q,i)=>'<fieldset class="question"><legend>'+ (i+1)+'. '+esc(q.text)+ '</legend>'+(q.label?'<p class="kicker">'+esc(q.label)+'</p>':'')+q.options.map((o,j)=>'<label class="option"><input required type="radio" value="'+j+'" name="q'+i+'"><span>'+esc(o)+'</span></label>').join('')+'</fieldset>').join('')+'<button>Жауапты жіберу</button></form>';
+ due+'<p class="muted">'+quiz.quiz.length+' сұрақ · 100 балл</p><form data-form="exam">'+quiz.quiz.map((q,i)=>'<fieldset class="question"><legend>'+ (i+1)+'. '+esc(q.text)+ '</legend>'+(q.label?'<p class="kicker">'+esc(q.label)+'</p>':'')+q.options.map((o,j)=>'<label class="option"><input required type="radio" value="'+j+'" name="q'+i+'"'+(draft[i]===String(j)?' checked':'')+'><span>'+esc(o)+'</span></label>').join('')+'</fieldset>').join('')+'<button data-exam-submit>Жауапты жіберу</button></form>';
 }
 function reviews(r){return (r.reviews||[]).map(q=>'<div class="panel"><h3>'+esc(q.text)+'</h3><p class="'+(q.correct?'ok':'err')+'">'+(q.correct?'Дұрыс: ':'Сіздің жауабыңыз: ')+esc(q.selected)+'</p>'+(!q.correct?'<p>Дұрыс жауап: '+esc(q.answer)+'</p>':'')+'<p class="muted">'+esc(q.why)+'</p></div>').join('')}
 function scoreBreakdown(r){
@@ -155,7 +207,7 @@ function teacher(){
 function admin(){
  const m=s.metrics;
  return title('Әкімші кабинеті','Сайт көрсеткіштері',s.real?'Аккаунттар тізімі мен сайттың жиынтық көрсеткіштері. Құпиясөздер мен жеке жауаптар көрсетілмейді.':'Демо ортаның жиынтық деректері. Жеке жауаптар әкімшіге көрсетілмейді.')+
- '<div class="stats">'+stat(m.enrolled??0,'Оқытушы таңдаған студент')+stat(m.attempts??0,'Емтихан әрекеті')+stat(m.avg==null?'—':m.avg+' / 100','Орташа балл')+stat(m.visits??0,'Ашылған ресурс')+stat(m.tasks??0,'Тапсырма')+(s.real?stat(m.accounts??'—','Аккаунттар')+stat(m.teachers??0,'Оқытушылар')+stat(m.students??0,'Студенттер'):stat('2','Демо оқытушы'))+'</div>'+(s.real?'<section class="section panel"><h2>Аккаунттар</h2><p class="muted">Жаңадан тіркелген адам студент болады. Оқытушы рөлін тек әкімші береді.</p><div class="table-wrap"><table class="accounts"><thead><tr><th>Аты-жөні</th><th>Электрондық пошта</th><th>Рөлі</th><th>Тіркелген</th><th>Соңғы белсенділік</th><th>Әрекет</th></tr></thead><tbody>'+accounts.map(a=>'<tr><td>'+esc(a.name)+'</td><td>'+esc(a.email||'—')+'</td><td>'+esc(labels[a.role]||a.role)+'</td><td>'+esc(a.created?fmt(a.created):'—')+'</td><td>'+esc(a.last_seen?fmt(a.last_seen):'—')+'</td><td>'+(a.role==='student'?'<form data-form="promote"><input type="hidden" name="scope" value="'+esc(a.scope)+'"><button class="secondary">Оқытушы ету</button></form>':a.role==='teacher'?'<form data-form="demote"><input type="hidden" name="scope" value="'+esc(a.scope)+'"><button class="secondary">Студентке қайтару</button></form>':'—')+'</td></tr>').join('')+'</tbody></table></div>'+(!accounts.length?'<p class="muted">Бұл бетте аккаунт жоқ.</p>':'')+'<div class="nav actions">'+(accountsOffset>0?route('accounts:'+Math.max(0,accountsOffset-30),'Алдыңғы бет'):'')+(accountsMore?route('accounts:'+(accountsOffset+accounts.length),'Келесі бет'):'')+'</div></section>':'');
+ '<div class="stats">'+stat(m.enrolled??0,'Оқытушы таңдаған студент')+stat(m.attempts??0,'Емтихан әрекеті')+stat(m.avg==null?'—':m.avg+' / 100','Орташа балл')+stat(m.visits??0,'Ашылған ресурс')+stat(m.tasks??0,'Тапсырма')+(s.real?stat(m.accounts??'—','Аккаунттардың жалпы саны')+stat(m.teachers??0,'Оқытушылар')+stat(m.students??0,'Студенттер'):stat('2','Демо оқытушы'))+'</div>'+(s.real?'<section class="section panel"><h2>Бөлек кіру қойындылары</h2><p class="muted">Басқа аккаунтпен кіру үшін жаңа қойынды ашыңыз. Нөмір аккаунттың рөлін өзгертпейді.</p>'+accountNav()+'</section><section class="section panel"><h2>Аккаунттар</h2><p class="muted">Жаңадан тіркелген адам студент болады. Оқытушы рөлін тек әкімші береді.</p><div class="table-wrap"><table class="accounts"><thead><tr><th>Аты-жөні</th><th>Электрондық пошта</th><th>Рөлі</th><th>Тіркелген</th><th>Соңғы белсенділік</th><th>Әрекет</th></tr></thead><tbody>'+accounts.map(a=>'<tr><td>'+esc(a.name)+'</td><td>'+esc(a.email||'—')+'</td><td>'+esc(labels[a.role]||a.role)+'</td><td>'+esc(a.created?fmt(a.created):'—')+'</td><td>'+esc(a.last_seen?fmt(a.last_seen):'—')+'</td><td>'+(a.role==='student'?'<form data-form="promote"><input type="hidden" name="scope" value="'+esc(a.scope)+'"><button class="secondary">Оқытушы ету</button></form>':a.role==='teacher'?'<form data-form="demote"><input type="hidden" name="scope" value="'+esc(a.scope)+'"><button class="secondary">Студентке қайтару</button></form>':'—')+'</td></tr>').join('')+'</tbody></table></div>'+(!accounts.length?'<p class="muted">Бұл бетте аккаунт жоқ.</p>':'')+'<div class="nav actions">'+(accountsOffset>0?route('accounts:'+Math.max(0,accountsOffset-30),'Алдыңғы бет'):'')+(accountsMore?route('accounts:'+(accountsOffset+accounts.length),'Келесі бет'):'')+'</div></section>':'');
 }
 async function getAccounts(offset=0){
  const data=await api('admin/accounts?offset='+offset);
@@ -191,6 +243,11 @@ function practice(){
 }
 function render(focus=false){
  app.innerHTML=shell(!s?login():flash()+(s.role==='student'?student():practiceNav()+(view==='cpp'?practice():view==='question-bank'&&s.role==='teacher'?questionBankView():s.role==='admin'?admin():teacher())));
+ if(examInterval!==null){clearInterval(examInterval);examInterval=null;}
+ if(view==='exam'&&quiz?.expiresAt&&s?.role==='student'){
+  updateExamClock();
+  if(remainingExamMs()>0)examInterval=setInterval(updateExamClock,250);
+ }
  if(focus)document.getElementById('main').focus();
 }
 app.addEventListener('click',async e=>{
@@ -206,11 +263,11 @@ app.addEventListener('click',async e=>{
  if(action==='demo'){const f=app.querySelector('[data-form="login"]');f.elements.user.value=id;f.elements.password.value='Bagdar-2026';f.querySelector('button').focus();return}
  el.disabled=true;
  try{
-  if(action==='logout'){await api('logout',{});s=null;authView=providers.demo&&!providers.email&&!providers.google&&!providers.apple?'demo':'login';accounts=[];accountsOffset=0;accountsMore=false;view='home';lesson=null;quiz=null;result=null;cpp=null;cppReport=null;cppDraft=null;cppExplanation='';}
+  if(action==='logout'){await api('logout',{});clearExamDraft(true);s=null;authView=providers.demo&&!providers.email&&!providers.google&&!providers.apple?'demo':'login';accounts=[];accountsOffset=0;accountsMore=false;view='home';lesson=null;quiz=null;result=null;cpp=null;cppReport=null;cppDraft=null;cppExplanation='';}
   else if(action==='question-bank'){await getTeacherQuestions();view='question-bank';}
   else if(action==='accounts'){await getAccounts(Number(id));view='home';}
   else if(action==='cpp'){cpp=s.real&&s.role==='student'&&!s.teacher?null:await api('cpp');view='cpp';}
-  else if(action==='exam'){lesson=id;quiz=await api('quiz/'+id);view='exam';}
+  else if(action==='exam'){lesson=id;quiz=await openExam(id);view='exam';}
   else if(action==='lesson'){lesson=id;await get();view='lesson';}
   else{await get();if(action==='home'&&s.real&&s.role==='admin')await getAccounts();view=action;}
   updateEntry(action,id);
@@ -228,7 +285,11 @@ app.addEventListener('submit',async e=>{
   if(f.dataset.form==='promote'){if(!window.confirm('Осы студентке оқытушы рөлін бересіз бе?')){for(const button of f.querySelectorAll('button'))button.disabled=false;return;}await api('admin/promote',data);await get();await getAccounts(accountsOffset);msg='Оқытушы рөлі берілді.';}
   if(f.dataset.form==='demote'){if(!window.confirm('Оқытушыны студент рөліне қайтарасыз ба? Оқытушы рұқсаты тоқтатылады, бұрынғы тапсырмалар мен бағалар сақталады.')){for(const button of f.querySelectorAll('button'))button.disabled=false;return;}await api('admin/demote',data);await get();await getAccounts(accountsOffset);msg='Студент рөлі қайтарылды.';}
   if(f.dataset.form==='enroll'){await api('enroll',data);await get();view='home';msg='Таңдау сақталды.';await restoreEntry();}
-  if(f.dataset.form==='exam'){result=await api('quiz/'+lesson,{attemptId:quiz.attemptId,answers:quiz.quiz.map((_,i)=>Number(data['q'+i]))});view='score';}
+  if(f.dataset.form==='exam'){
+   if(quiz.expiresAt&&remainingExamMs()<=0)throw new Error('Уақыт аяқталды. Жауап жіберілмеді.');
+   result=await api('quiz/'+lesson,{attemptId:quiz.attemptId,answers:quiz.quiz.map((_,i)=>data['q'+i]==null?-1:Number(data['q'+i]))});
+   clearExamDraft();view='score';updateEntry('lesson',lesson);
+  }
   if(f.dataset.form==='teacher-question'){await api('teacher/questions',{lesson:data.lesson,text:data.text,options:[data.a,data.b,data.c],correct:Number(data.correct),why:data.why,level:data.level});await getTeacherQuestions();msg='Сұрақ сақталды.';}
   if(f.dataset.form==='archive-question'){await api('teacher/questions/archive',data);await getTeacherQuestions();msg='Сұрақ мұрағатқа жіберілді.';}
   if(f.dataset.form==='task'){if(data.dueAt)data.dueAt=new Date(data.dueAt).getTime();else delete data.dueAt;if(!data.target)delete data.target;await api('tasks',data);await get();msg='Тапсырма студентке берілді.';}
@@ -239,7 +300,7 @@ app.addEventListener('submit',async e=>{
   }
   if(f.dataset.form==='cpp-review'){await api('cpp/review',{...data,score:Number(data.score)});cpp=await api('cpp');msg='Қорытынды баға сақталды.';}
   render(true);if(!f.dataset.form.startsWith('cpp-'))window.scrollTo(0,0);
- }catch(x){err=x.message;for(const button of f.querySelectorAll('button'))button.disabled=false;const status=app.querySelector('[role="status"]');if(status)status.innerHTML='<p class="err">'+esc(err)+'</p>';}
+ }catch(x){err=x.message;for(const button of f.querySelectorAll('button'))button.disabled=false;const status=app.querySelector('[role="status"]');if(status)status.innerHTML='<p class="err">'+esc(err)+'</p>';if(f.dataset.form==='exam')updateExamClock();}
 });
 let updating=false;
 async function refreshLesson(){
@@ -252,10 +313,11 @@ async function init(){
  try{providers=await api('account/providers');}catch(x){if(x.status===404)providers={demo:true};else err=x.message;}
  authView=providers.demo&&!providers.email&&!providers.google&&!providers.apple?'demo':'login';
  const q=new URLSearchParams(location.search);
+ if(q.get('email')==='confirmed'){msg='Электрондық пошта расталды. Өз аккаунтыңыздың қойындысына оралып, қайта кіріңіз.';updateEntry('home');}
  if(q.get('password')==='changed'){msg='Құпиясөз жаңартылды. Енді жүйеге кіре аласыз.';updateEntry('home');}
  try{await get();await restoreEntry();if(s?.role==='admin'&&s.real)await getAccounts();}catch(x){if(x.status!==401)err=x.message;}
  render();
 }
 init();
-window.addEventListener('pageshow',e=>{if(e.persisted)refreshLesson()});
+window.addEventListener('pageshow',e=>{if(e.persisted){updateExamClock();refreshLesson()}});
 `;

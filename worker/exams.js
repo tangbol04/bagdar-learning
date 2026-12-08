@@ -33,7 +33,7 @@ export async function formalExam(req,id,teacher,owner,questions,lessons,h){
   return shuffled(selected);
  }
  function renderQuiz(row){
-  return json({title,attemptId:row.id,expiresAt:row.expires,
+  return json({title,attemptId:row.id,expiresAt:row.expires,serverTime:Date.now(),
    quiz:JSON.parse(row.layout).map(({text,label,options})=>({text,label,options}))});
  }
  if(req.method==='GET'){

@@ -105,3 +105,131 @@ test('real users, cross-device assignments and access, persistent exam, detailed
  assert.equal((await req('/api/state',null,s1other)).code,200);
  }finally{globalThis.fetch=prior;}
 });
+
+test('three real accounts share a browser but never authentication, role or logout',async()=>{
+ const origin='https://bagdar.example',service='https://mock-project.supabase.co',db=database();
+ const identities=Object.fromEntries(['admin','teacher','student'].map((name,i)=>[name,{id:'c55f861e-1111-4b11-8111-11111111111'+i,email:name+'@example.org',email_confirmed_at:'2026-01-01',user_metadata:{name,role:'admin'}}]));
+ const env={DB:db,SUPABASE_URL:service,SUPABASE_PUBLISHABLE_KEY:'sb_publishable_test',BAGDAR_ADMIN_EMAIL:'admin@example.org',APP_ORIGIN:origin,ENABLE_GOOGLE:'true',BAGDAR_ALLOW_DEMO:'true'};
+ const external=globalThis.fetch,jar=new Map(), pending=new Map();
+ const b64url=bytes=>Buffer.from(bytes).toString('base64url');
+ globalThis.fetch=async (x,o)=>{
+  const u=new URL(x),v=o.body?JSON.parse(o.body):{};
+  assert.equal(u.origin,service);
+  if(u.pathname.endsWith('/token')){
+   if(u.searchParams.get('grant_type')==='pkce'){
+    const stored=pending.get(v.auth_code), challenge=b64url(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(v.code_verifier)));
+    if(!stored||stored.challenge!==challenge)return Response.json({error:'wrong flow'},{status:400});
+    pending.delete(v.auth_code);return Response.json({access_token:stored.who});
+   }
+   return Response.json({access_token:v.email.split('@')[0]});
+  }
+  if(u.pathname.endsWith('/verify'))return Response.json({access_token:'student'});
+  if(u.pathname.endsWith('/user'))return Response.json(identities[new Headers(o.headers).get('authorization').slice(7)]);
+  throw Error('Unexpected upstream');
+ };
+ async function send(path,data,form=false){
+  const headers={Cookie:[...jar].map(([k,v])=>k+'='+v).join('; '),...(data?{Origin:origin,'Content-Type':form?'application/x-www-form-urlencoded':'application/json'}:{})};
+  const r=await app.fetch(new Request(origin+path,{headers,method:data?'POST':'GET',...(data?{body:form?new URLSearchParams(data):JSON.stringify(data)}:{})}),env);
+  for(const value of r.headers.getSetCookie()){
+   const [keyPart,...attrs]=value.split(';'), i=keyPart.indexOf('='), key=keyPart.slice(0,i), val=keyPart.slice(i+1);
+   if(attrs.some(a=>a.trim()==='Max-Age=0'))jar.delete(key);else jar.set(key,val);
+  }
+  return {status:r.status, location:r.headers.get('location'), cookies:r.headers.getSetCookie(), data:r.headers.get('content-type')?.includes('json')?await r.json():null};
+ }
+ const login=(who,tab='')=>send('/api/account/login'+tab,{email:identities[who].email,password:'test-only-password'});
+ const state=tab=>send('/api/state'+tab);
+ try{
+  assert.equal((await login('admin')).status,200);
+  assert.equal((await state('?account=2')).status,401);
+  const p=await send('/api/account/providers?account=2');
+  assert.deepEqual(p.data,{email:true,google:true,apple:false,demo:false});
+  assert.equal((await login('teacher','?account=2')).status,200);
+  assert.equal((await send('/api/admin/promote',{scope:'account:'+identities.teacher.id})).status,200);
+  const start=await send('/auth/google?account=3');
+  const url=new URL(start.location);
+  assert.equal(url.searchParams.get('redirect_to'),origin+'/auth/callback');
+  assert.equal(url.searchParams.get('prompt'),'select_account');
+  const expected='third_slot_code_1111111111';
+  pending.set(expected,{who:'student',challenge:url.searchParams.get('code_challenge')});
+  assert.equal((await send('/auth/callback?code=unrelated_code_111111111')).status,401);
+  // A callback's account query is not trusted; only the PKCE-bound initiating tab is used.
+  const callback=await send('/auth/callback?account=2&code='+expected);
+  assert.equal(callback.status,303);assert.equal(callback.location,'/?account=3');
+  assert.ok(callback.cookies.some(c=>c.startsWith('__Host-bagdar-account-3=')&&c.includes('HttpOnly')));
+  assert.deepEqual(await Promise.all(['','?account=2','?account=3'].map(async q=>(await state(q)).data.role)),['admin','teacher','student']);
+  assert.equal((await send('/api/admin/accounts?account=2')).status,403);
+  assert.equal((await send('/api/admin/accounts?account=3')).status,403);
+  assert.equal((await send('/resource/sql-left/book?account=3')).status,302);
+  const verify=await send('/auth/confirm',{token_hash:'verified_hash_111111111111'},true);
+  assert.equal(verify.location,'/?email=confirmed');assert.deepEqual(verify.cookies,[]);
+  assert.equal((await state('')).data.role,'admin');
+  assert.equal((await send('/api/logout?account=2',{})).status,200);
+  assert.equal((await state('?account=2')).status,401);
+  assert.equal((await state('')).data.role,'admin');
+  assert.equal((await state('?account=3')).data.role,'student');
+ }finally{globalThis.fetch=external;}
+});
+
+test('account-tab links and site totals render only in the real administrator dashboard',async()=>{
+ const {runInNewContext}=await import('node:vm'),{client}=await import('./worker/ui.js');
+ for(const role of ['student','teacher','guest-admin','signed-out','admin']){
+  const s={role:role==='guest-admin'?'admin':role,real:role!=='guest-admin',name:'Test',course:[],teachers:[],visits:[],best:{},catalog:{},students:[],assignments:[],metrics:{accounts:5}};
+  const root={innerHTML:'',addEventListener(){}};
+  const doc={getElementById:()=>root,addEventListener(){}};
+  const mock=path=>Promise.resolve(path.includes('/providers')?Response.json({email:true,google:true}):path.includes('/admin/accounts')?Response.json({accounts:[]}):role==='signed-out'?Response.json({error:'login required'},{status:401}):Response.json(s));
+  runInNewContext(client,{document:doc,window:{addEventListener(){}},location:{search:''},URLSearchParams,fetch:mock});
+  await new Promise(resolve=>setTimeout(resolve,10));
+  assert.ok(root.innerHTML.length>200,role);
+  assert.equal(root.innerHTML.includes('Бөлек кіру қойындылары'),role==='admin',role);
+  assert.equal(root.innerHTML.includes('Аккаунттардың жалпы саны'),role==='admin',role);
+  if(role==='admin'){assert.match(root.innerHTML,/target="_blank" rel="noopener" href="\/\?account=2"/);assert.match(root.innerHTML,/target="_blank" rel="noopener" href="\/\?account=3"/);}
+ }
+});
+
+test('exam countdown and same-tab answer draft survive reload without carrying into another attempt',async()=>{
+ const {runInNewContext}=await import('node:vm'),{client}=await import('./worker/ui.js');
+ const s={role:'student',real:true,name:'Test',course:[],teachers:[],visits:[],best:{},catalog:{sql:{title:'SQL'}},assignments:[]};
+ const data=new Map(),storage={getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)};
+ const epoch=Date.now();
+ let now=epoch+700000;
+ let attemptId='account-three-attempt-A',serverTime=epoch;
+ const expiresAt=epoch+62050;
+ let posts=0;
+ class FakeDate extends Date {static now(){return now;}}
+ class FakeData { constructor(f){this.fields=new Map(f.answers);} get(k){return this.fields.get(k)??null;} [Symbol.iterator](){return this.fields[Symbol.iterator]();} }
+ const quiz=()=>({attemptId,serverTime,expiresAt,title:'SQL',quiz:[{text:'Question',options:['A','B','C']}]});
+ async function start(account){
+  const handlers={},clock={textContent:''},button={disabled:false},status={textContent:''};
+  const root={innerHTML:'',addEventListener(k,v){handlers[k]=v;},querySelector(sel){return {'[data-exam-clock]':clock,'[data-exam-submit]':button,'[data-exam-status]':status}[sel];}};
+  const doc={getElementById:id=>id==='main'?{focus(){}}:root,addEventListener(){}};
+  let tick;
+  runInNewContext(client,{document:doc,window:{addEventListener(){},scrollTo(){}},location:{search:'?exam=sql&account='+account},URLSearchParams,Date:FakeDate,FormData:FakeData,sessionStorage:storage,setInterval(cb){tick=cb;return 1;},clearInterval(){},
+   fetch:async(path,opts)=>path.includes('/providers')?Response.json({email:true}):path.includes('/quiz/')?opts.method==='POST'?(posts++,Response.json({score:100,pass:true,depth:'Deep'})):Response.json(quiz()):Response.json(s)});
+  await new Promise(resolve=>setTimeout(resolve,8));
+  const f={answers:[['q0','1']],dataset:{form:'exam'},querySelector(){return button;},querySelectorAll(){return [button];}};
+  return {root,clock,button,status,tick,change:()=>handlers.change({target:{closest:()=>f}}),submit:()=>handlers.submit({preventDefault(){},target:{closest:()=>f}})};
+ }
+ const first=await start(3);
+ assert.equal(first.clock.textContent,'01:03');
+ assert.doesNotMatch(first.root.innerHTML,/value="1" name="q0" checked/);
+ first.change();
+ assert.equal(JSON.parse(data.get('bagdar-exam-draft:3:sql')).answers[0],'1');
+ now+=1500;serverTime+=1500;
+ const reload=await start(3);
+ assert.equal(reload.clock.textContent,'01:01');
+ assert.match(reload.root.innerHTML,/value="1" name="q0" checked/);
+ assert.doesNotMatch((await start(2)).root.innerHTML,/value="1" name="q0" checked/);
+ attemptId='account-three-attempt-B';
+ assert.doesNotMatch((await start(3)).root.innerHTML,/value="1" name="q0" checked/);
+ attemptId='account-three-attempt-A';
+ await reload.submit();
+ assert.equal(posts,1);
+ assert.equal(data.has('bagdar-exam-draft:3:sql'),false);
+ const expired=await start(3);
+ now+=65000;expired.tick();
+ assert.equal(expired.clock.textContent,'00:00');
+ assert.equal(expired.button.disabled,true);
+ assert.match(expired.status.textContent,/Уақыт аяқталды/);
+ await expired.submit();
+ assert.equal(posts,1);
+});

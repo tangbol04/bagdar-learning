@@ -1,33 +1,37 @@
-const sessionCookie=(value,age)=>'__Host-bagdar-account='+value+'; Path=/; Max-Age='+age+'; Secure; HttpOnly; SameSite=Lax';
+import {accountTab,accountHome} from './account-tabs.js';
+const sessionName=tab=>'__Host-bagdar-account'+(tab==='1'?'':'-'+tab);
+const sessionCookie=(tab,value,age)=>sessionName(tab)+'='+value+'; Path=/; Max-Age='+age+'; Secure; HttpOnly; SameSite=Lax';
 const sessionSeconds=28800;
 const tidy=(v,n)=>String(v??'').replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,n);
 export function realAccess(req,env,h){
  const {get,all,run,stmt,json,error,digest,body,db}=h;
- async function readReal(){
-  const raw=(req.headers.get('cookie')||'').match(/(?:^|;\s*)__Host-bagdar-account=([a-f0-9-]{36})(?:;|$)/)?.[1];
-  if(!raw)return null;
+ const requestTab=accountTab(new URL(req.url));
+ async function readReal(tab=requestTab){
+  const prefix=sessionName(tab)+'=';
+  const raw=req.headers.get('cookie')?.split(';').map(x=>x.trim()).find(x=>x.startsWith(prefix))?.slice(prefix.length);
+  if(!raw||!/^[a-f0-9-]{36}$/.test(raw))return null;
   const token=await digest(raw);
   const account=await get('SELECT a.* FROM real_sessions x JOIN real_accounts a ON a.scope=x.scope WHERE x.token=? AND x.expires>?',token,Date.now());
   return account?{account,token}:null;
  }
- async function start(i,{redirect=false}={}){
+ async function start(i,{redirect=false,tab=requestTab}={}){
   if(!i||typeof i.id!=='string'||!/^[a-f0-9-]{36}$/i.test(i.id)||i.emailVerified!==true||typeof i.email!=='string'||!i.email.includes('@'))return error('Расталған электрондық пошта қажет.',403);
   const now=Date.now(),scope='account:'+i.id.toLowerCase(),email=tidy(i.email,255).toLowerCase(),name=tidy(i.name,80)||email.split('@')[0];
   const owner=String(env.BAGDAR_ADMIN_EMAIL??'').trim().toLowerCase();
   await run("INSERT INTO real_accounts (scope,email,name,role,created,last_seen) VALUES (?,?,?,'student',?,?) ON CONFLICT(scope) DO UPDATE SET email=excluded.email,last_seen=excluded.last_seen",scope,email,name,now,now);
   if(owner&&email===owner)await run("UPDATE real_accounts SET role='admin' WHERE scope=? AND NOT EXISTS (SELECT 1 FROM real_accounts WHERE role='admin')",scope);
-  const old=await readReal(),raw=crypto.randomUUID();
+  const old=await readReal(tab),raw=crypto.randomUUID();
   if(old)await run('DELETE FROM real_sessions WHERE token=?',old.token);
   await run('DELETE FROM real_sessions WHERE scope=? AND expires<?',scope,now);
   await run('INSERT INTO real_sessions VALUES (?,?,?)',await digest(raw),scope,now+sessionSeconds*1000);
-  const cookie=sessionCookie(raw,sessionSeconds);
-  if(redirect)return new Response(null,{status:303,headers:{Location:'/','Set-Cookie':cookie,'Cache-Control':'no-store','Referrer-Policy':'no-referrer'}});
+  const cookie=sessionCookie(tab,raw,sessionSeconds);
+  if(redirect)return new Response(null,{status:303,headers:{Location:accountHome(tab),'Set-Cookie':cookie,'Cache-Control':'no-store','Referrer-Policy':'no-referrer'}});
   return json({ok:true},200,{'Set-Cookie':cookie});
  }
  async function logout(real){
   await run('DELETE FROM real_sessions WHERE token=? AND scope=?',real.token,real.account.scope);
-  const response=json({ok:true},200,{'Set-Cookie':sessionCookie('',0)});
-  response.headers.append('Set-Cookie','bagdar=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict');
+  const response=json({ok:true},200,{'Set-Cookie':sessionCookie(requestTab,'',0)});
+  if(requestTab==='1')response.headers.append('Set-Cookie','bagdar=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict');
   return response;
  }
  async function roster(){

@@ -2,6 +2,7 @@ import {course as rootCourse,lessons as rootLessons,teachers} from './course.js'
 import {studyPoints as rootPoints,pointKinds} from './points.js';
 import {extraLessons,extraPoints,extraQuestions} from './curriculum.js';
 import {realAccess} from './real.js';
+import {accountTab} from './account-tabs.js';
 import {managedAuth} from './managed-auth.js';
 import {examCatalog,formalExam} from './exams.js';
 import {exercise,gradeCpp} from './practice.js';
@@ -24,9 +25,10 @@ function cookie(token,age,local){return 'bagdar='+token+'; Path=/; HttpOnly; Sam
 export default {async fetch(req,env){
  try{
   const url=new URL(req.url), p=url.pathname, local=env.LOCAL_DEMO===true;
-  const platformIdentity=local?'local-demo':null;
+  const tab=accountTab(url);
+  const platformIdentity=local&&tab==='1'?'local-demo':null;
   const cookieHeader=req.headers.get('cookie')||'';
-  let guestKey=!platformIdentity?cookieHeader.match(/(?:^|;\s*)__Host-bagdar-guest=([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})(?:;|$)/)?.[1]:null;
+  let guestKey=tab==='1'&&!platformIdentity?cookieHeader.match(/(?:^|;\s*)__Host-bagdar-guest=([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})(?:;|$)/)?.[1]:null;
   let owner=platformIdentity||null;
   if(!owner&&guestKey)owner='guest:'+await digest(guestKey);
   let guest=!platformIdentity;
@@ -48,7 +50,9 @@ export default {async fetch(req,env){
   if(user) {owner=user.scope; guest=false;}
   if(p.startsWith('/api/admin/'))return realTools.adminApi(req,url,user);
   if(p.startsWith('/api/teacher/questions'))return realTools.questionApi(req,url,user,lessons);
+  if(tab!=='1'&&!user)return error('Алдымен кіріңіз.',401);
   if(p==='/api/login'&&req.method==='POST'){
+   if(tab!=='1')return error('Демо тек бірінші аккаунт бетінде қолжетімді.',403);
    if(!local&&env.BAGDAR_ALLOW_DEMO!=='true')return error('Демо режимі өшірулі.',403);
    const d=await body(); if(!valid(accounts,d.user)||d.password!==accounts[d.user].password)return error('Логин немесе құпиясөз қате.',401);
    let freshGuest=false;

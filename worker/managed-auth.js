@@ -1,3 +1,4 @@
+import {accountTab} from './account-tabs.js';
 export const managedAuth = (() => {
   const OAUTH_COOKIE = '__Host-bagdar-pkce';
   const validHash = (x) => typeof x === 'string' && /^[a-zA-Z0-9_-]{20,512}$/.test(x);
@@ -86,7 +87,7 @@ export const managedAuth = (() => {
 
   return async function managedAuth(req, env, {json, error, start, revoke}) {
     const url = new URL(req.url);
-    const path = url.pathname;
+    const path = url.pathname, tab = accountTab(url);
     if (!['/api/account/providers','/api/account/register','/api/account/login','/api/account/recover','/auth/google','/auth/apple','/auth/callback','/auth/confirm','/auth/reset'].includes(path)) return null;
     const isEmailLink = path === '/auth/confirm' || path === '/auth/reset';
     const isApiWrite = path.startsWith('/api/account/') && path !== '/api/account/providers';
@@ -98,7 +99,7 @@ export const managedAuth = (() => {
 
     const c = configured(env);
     const usable = !!c && url.protocol === 'https:' && (!env.APP_ORIGIN || env.APP_ORIGIN === url.origin);
-    const providers = {email: usable, google: usable && env.ENABLE_GOOGLE === 'true', apple: usable && env.ENABLE_APPLE === 'true', demo: env.LOCAL_DEMO === true || env.BAGDAR_ALLOW_DEMO === 'true'};
+    const providers = {email: usable, google: usable && env.ENABLE_GOOGLE === 'true', apple: usable && env.ENABLE_APPLE === 'true', demo: tab === '1' && (env.LOCAL_DEMO === true || env.BAGDAR_ALLOW_DEMO === 'true')};
     if (env.BAGDAR_PAUSE_EMAIL_REGISTRATION === 'true') providers.registrationPaused = true;
     if (env.BAGDAR_PAUSE_PASSWORD_RECOVERY === 'true') providers.recoveryPaused = true;
     if (path === '/api/account/providers') return safe(json(providers));
@@ -114,17 +115,21 @@ export const managedAuth = (() => {
       const verifier = b64(crypto.getRandomValues(new Uint8Array(48)));
       const challenge = b64(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
       const query = new URLSearchParams({provider,redirect_to:url.origin + '/auth/callback',code_challenge:challenge,code_challenge_method:'s256'});
-      return redirect(c.url + '/auth/v1/authorize?' + query, cookie(verifier));
+      if(provider === 'google' && tab !== '1') query.set('prompt','select_account');
+      // The callback URL remains the exact URL allowlisted by Supabase. The
+      // verifier identifies the initiating tab; callback query values do not.
+      return redirect(c.url + '/auth/v1/authorize?' + query, cookie(tab === '1' ? verifier : verifier+'.'+tab));
     }
 
     if (path === '/auth/callback') {
       const code = url.searchParams.get('code');
-      const verifier = req.headers.get('cookie')?.split(';').map(x=>x.trim()).find(x=>x.startsWith(OAUTH_COOKIE+'='))?.slice(OAUTH_COOKIE.length+1);
-      if (!validHash(code) || !validHash(verifier)) return fail('Кіру сілтемесі жарамсыз. Қайта кіріп көріңіз.', 400, true);
+      const flow = req.headers.get('cookie')?.split(';').map(x=>x.trim()).find(x=>x.startsWith(OAUTH_COOKIE+'='))?.slice(OAUTH_COOKIE.length+1);
+      const [verifier, startTab='1', ...rest] = (flow || '').split('.');
+      if (!validHash(code) || !validHash(verifier) || !['1','2','3'].includes(startTab) || rest.length) return fail('Кіру сілтемесі жарамсыз. Қайта кіріп көріңіз.', 400);
       const result = await authFetch(c, 'token?grant_type=pkce', {method:'POST',body:{auth_code:code,code_verifier:verifier}});
       const account = await verified(c, result);
-      if (!account) return fail('Кіру мүмкін болмады. Қайта кіріп көріңіз.', 401, true);
-      return safe(await start(account.identity,{redirect:'/'}), true);
+      if (!account) return fail('Кіру мүмкін болмады. Қайта кіріп көріңіз.', 401);
+      return safe(await start(account.identity,{redirect:true,tab:startTab}), true);
     }
 
     if (isEmailLink) {
@@ -143,7 +148,7 @@ export const managedAuth = (() => {
       const result = await authFetch(c, 'verify', {method:'POST',body:{token_hash:hash,type:recovery ? 'recovery' : 'email'}});
       const account = await verified(c,result);
       if (!account) return fail('Сілтеме жарамсыз немесе мерзімі өткен.', 400);
-      if (!recovery) return safe(await start(account.identity,{redirect:'/'}));
+      if (!recovery) return redirect('/?email=confirmed');
       const update = await authFetch(c, 'user', {method:'PUT',access:account.access,body:{password:data.password}});
       if (!update.ok) return fail('Құпиясөзді өзгерту мүмкін болмады. Жаңа сілтеме сұраңыз.', 400);
       // Bagdar sessions are independent from the provider. Revoke them on reset.

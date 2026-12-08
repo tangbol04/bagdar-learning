@@ -63,7 +63,7 @@ test('email links require a user POST to consume the token',async()=>{
   assert.equal(r.headers.get("Referrer-Policy"),"strict-origin");
   assert.match(await r.text(),/method="post"/); assert.equal(calls.length,0);
   const confirmed=await form('/auth/confirm',{token_hash:tokenHash});
-  assert.equal(confirmed.status,303); assert.equal(confirmed.headers.get('location'),'/');
+  assert.equal(confirmed.status,303); assert.equal(confirmed.headers.get('location'),'/?email=confirmed'); assert.deepEqual(starts,[]); assert.equal(confirmed.headers.get('set-cookie'),null);
   assert.deepEqual(JSON.parse(calls[0].opts.body),{token_hash:tokenHash,type:'email'});
 });
 test('Google uses PKCE bound to secure cookie; disabled Apple does not redirect',async()=>{
